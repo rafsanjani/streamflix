@@ -47,6 +47,8 @@ jobs:
             echo "::error::Add the SIGNING_STORE_PASSWORD secret to sign with keystore/release.jks"
             exit 1
           fi
+          # Pasted secrets often carry stray spaces or a trailing newline.
+          export SIGNING_STORE_PASSWORD="$(printf '%s' "$SIGNING_STORE_PASSWORD" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
           # Same key for every build, so new APKs install over old ones.
           "$APKSIGNER" sign --ks keystore/release.jks --ks-key-alias streamflix \
             --ks-pass env:SIGNING_STORE_PASSWORD --key-pass env:SIGNING_STORE_PASSWORD \
