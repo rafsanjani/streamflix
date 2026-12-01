@@ -63,7 +63,7 @@ import com.streamflixreborn.streamflix.sync.CloudSyncHooks
 import com.streamflixreborn.streamflix.ui.PlayerMobileView
 import com.streamflixreborn.streamflix.utils.MediaServer
 import com.streamflixreborn.streamflix.utils.SubtitleOffsetRenderersFactory
-import com.streamflixreborn.streamflix.utils.EnglishSubtitles
+import com.streamflixreborn.streamflix.utils.RememberedSubtitle
 import com.streamflixreborn.streamflix.utils.UserPreferences
 import com.streamflixreborn.streamflix.utils.UserDataCache
 import com.streamflixreborn.streamflix.utils.dp
@@ -982,8 +982,9 @@ class PlayerMobileFragment : Fragment() {
             ) + (video.headers ?: emptyMap())
         )
 
-        // Always start with English CC subtitles when the source has them.
-        EnglishSubtitles.selectDefault(video.subtitles)
+        // Start with the subtitle language the user picked last time, if any.
+        val rememberedSubtitleLanguage = RememberedSubtitle.languageCode()
+        rememberedSubtitleLanguage?.let { RememberedSubtitle.selectDefault(video.subtitles, it) }
 
         player.setMediaItem(
             MediaItem.Builder()
@@ -994,7 +995,7 @@ class PlayerMobileFragment : Fragment() {
                         .setMimeType(subtitle.file.toSubtitleMimeType())
                         .setLabel(subtitle.label)
                         .setSelectionFlags(if (subtitle.default) C.SELECTION_FLAG_DEFAULT else 0)
-                        .apply { if (EnglishSubtitles.isEnglish(subtitle.label)) setLanguage("en") }
+                        .apply { if (rememberedSubtitleLanguage != null && RememberedSubtitle.matches(subtitle.label, rememberedSubtitleLanguage)) setLanguage(rememberedSubtitleLanguage) }
                         .build()
                 })
                 .setMediaMetadata(
@@ -1017,7 +1018,7 @@ class PlayerMobileFragment : Fragment() {
                 C.TRACK_TYPE_TEXT,
                 UserPreferences.subtitleName == null && (!UserPreferences.forcedSubtitlesEnabled || isForcedDisabledForThisShow)
             )
-            .let { EnglishSubtitles.applyTo(it) }
+            .let { builder -> rememberedSubtitleLanguage?.let { RememberedSubtitle.applyTo(builder, it) } ?: builder }
             .build()
 
         binding.pvPlayer.controller.binding.btnExoExternalPlayer.setOnClickListener {
