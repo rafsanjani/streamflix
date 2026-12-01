@@ -74,6 +74,7 @@ import com.streamflixreborn.streamflix.utils.NetworkClient
 import com.streamflixreborn.streamflix.utils.EpisodeManager
 import com.streamflixreborn.streamflix.utils.MediaServer
 import com.streamflixreborn.streamflix.utils.PlayerGestureHelper
+import com.streamflixreborn.streamflix.utils.RememberedSubtitle
 import com.streamflixreborn.streamflix.utils.UserPreferences
 import com.streamflixreborn.streamflix.utils.UserDataCache
 import com.streamflixreborn.streamflix.utils.dp
@@ -1008,6 +1009,10 @@ class PlayerTvFragment : Fragment() {
                     "User-Agent" to userAgent,
                 ) + (video.headers ?: emptyMap())
             )
+            // Start with the subtitle language the user picked last time, if any.
+            val rememberedSubtitleLanguage = RememberedSubtitle.languageCode(video)
+            rememberedSubtitleLanguage?.let { RememberedSubtitle.selectDefault(video.subtitles, it) }
+
             player.setMediaItem(
                 MediaItem.Builder()
                     .setUri(video.source.toUri())
@@ -1017,6 +1022,7 @@ class PlayerTvFragment : Fragment() {
                             .setMimeType(subtitle.file.toSubtitleMimeType())
                             .setLabel(subtitle.label)
                             .setSelectionFlags(if (subtitle.default) C.SELECTION_FLAG_DEFAULT else 0)
+                            .apply { if (rememberedSubtitleLanguage != null && RememberedSubtitle.matches(subtitle.label, rememberedSubtitleLanguage)) setLanguage(rememberedSubtitleLanguage) }
                             .build()
                     })
                     .setMediaMetadata(
@@ -1039,6 +1045,7 @@ class PlayerTvFragment : Fragment() {
                     C.TRACK_TYPE_TEXT,
                     UserPreferences.subtitleName == null && (!UserPreferences.forcedSubtitlesEnabled || isForcedDisabledForThisShow)
                 )
+                .let { builder -> rememberedSubtitleLanguage?.let { RememberedSubtitle.applyTo(builder, it) } ?: builder }
                 .build()
 
             binding.pvPlayer.controller.binding.btnExoExternalPlayer.setOnClickListener {
