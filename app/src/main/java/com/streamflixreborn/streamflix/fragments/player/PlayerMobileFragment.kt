@@ -983,7 +983,7 @@ class PlayerMobileFragment : Fragment() {
         )
 
         // Start with the subtitle language the user picked last time, if any.
-        val rememberedSubtitleLanguage = RememberedSubtitle.languageCode()
+        val rememberedSubtitleLanguage = RememberedSubtitle.languageCode(video)
         rememberedSubtitleLanguage?.let { RememberedSubtitle.selectDefault(video.subtitles, it) }
 
         player.setMediaItem(

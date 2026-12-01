@@ -15,8 +15,15 @@ import java.util.Locale
  */
 object RememberedSubtitle {
 
-    /** ISO 639-1 code of the last picked subtitle language, or null if subtitles were off. */
-    fun languageCode(): String? = UserPreferences.subtitleName?.let { toLanguageCode(it) }
+    /**
+     * ISO 639-1 code of the last picked subtitle language for [video], or null
+     * if subtitles were off or the user disabled automatic server subtitles
+     * for a server that honours that setting.
+     */
+    fun languageCode(video: Video): String? {
+        if (video.useServerSubtitleSetting && UserPreferences.serverAutoSubtitlesDisabled) return null
+        return UserPreferences.subtitleName?.let { toLanguageCode(it) }
+    }
 
     /** Turns a language code or name ("en", "eng", "English", "Inglés") into an ISO 639-1 code. */
     fun toLanguageCode(text: String): String? {
