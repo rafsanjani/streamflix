@@ -37,28 +37,21 @@ jobs:
 
       - name: Sign
         env:
-          KEYSTORE: ${{ secrets.KEYSTORE }}
-          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
-          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           UNSIGNED=$(ls app/build/outputs/apk/release/*-unsigned.apk | head -1)
           mkdir -p out
           OUT="out/streamflix-${GITHUB_SHA::7}.apk"
-          if [ -n "$KEYSTORE" ]; then
-            echo "$KEYSTORE" | base64 -d > release.jks
-            "$APKSIGNER" sign --ks release.jks --ks-key-alias "$SIGNING_KEY_ALIAS" \
-              --ks-pass env:SIGNING_STORE_PASSWORD --key-pass env:SIGNING_KEY_PASSWORD \
-              --out "$OUT" "$UNSIGNED"
-          else
-            echo "::warning::No KEYSTORE secret set; signing with a throwaway key. Each build will need a reinstall."
-            keytool -genkeypair -keystore temp.jks -storepass android -keypass android \
-              -alias temp -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Streamflix fork"
-            "$APKSIGNER" sign --ks temp.jks --ks-key-alias temp --ks-pass pass:android \
-              --key-pass pass:android --out "$OUT" "$UNSIGNED"
+          if [ -z "$SIGNING_STORE_PASSWORD" ]; then
+            echo "::error::Add the SIGNING_STORE_PASSWORD secret to sign with keystore/release.jks"
+            exit 1
           fi
-          "$APKSIGNER" verify "$OUT"
+          # Same key for every build, so new APKs install over old ones.
+          "$APKSIGNER" sign --ks keystore/release.jks --ks-key-alias streamflix \
+            --ks-pass env:SIGNING_STORE_PASSWORD --key-pass env:SIGNING_STORE_PASSWORD \
+            --out "$OUT" "$UNSIGNED"
+          "$APKSIGNER" verify --print-certs "$OUT"
 
       - uses: actions/upload-artifact@v4
         with:
