@@ -1,0 +1,66 @@
+name: Build release APK
+
+# Manually triggered build for this fork. The upstream release.yml targets
+# Forgejo (git.gay) and the upstream signing keys, so it can't run here.
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: 17
+          distribution: temurin
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0'
+
+      - name: Write local.properties
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUBDL_API_KEY: ${{ secrets.SUBDL_API_KEY }}
+          RABBITSTREAM_SOURCE_API: ${{ secrets.RABBITSTREAM_SOURCE_API }}
+        run: |
+          echo "TMDB_API_KEY=$TMDB_API_KEY" >> local.properties
+          echo "SUBDL_API_KEY=$SUBDL_API_KEY" >> local.properties
+          echo "RABBITSTREAM_SOURCE_API=$RABBITSTREAM_SOURCE_API" >> local.properties
+
+      - name: Build
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleRelease --stacktrace
+
+      - name: Sign
+        env:
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          UNSIGNED=$(ls app/build/outputs/apk/release/*-unsigned.apk | head -1)
+          mkdir -p out
+          OUT="out/streamflix-${GITHUB_SHA::7}.apk"
+          if [ -n "$KEYSTORE" ]; then
+            echo "$KEYSTORE" | base64 -d > release.jks
+            "$APKSIGNER" sign --ks release.jks --ks-key-alias "$SIGNING_KEY_ALIAS" \
+              --ks-pass env:SIGNING_STORE_PASSWORD --key-pass env:SIGNING_KEY_PASSWORD \
+              --out "$OUT" "$UNSIGNED"
+          else
+            echo "::warning::No KEYSTORE secret set; signing with a throwaway key. Each build will need a reinstall."
+            keytool -genkeypair -keystore temp.jks -storepass android -keypass android \
+              -alias temp -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Streamflix fork"
+            "$APKSIGNER" sign --ks temp.jks --ks-key-alias temp --ks-pass pass:android \
+              --key-pass pass:android --out "$OUT" "$UNSIGNED"
+          fi
+          "$APKSIGNER" verify "$OUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: streamflix-release-apk
+          path: out/*.apk
