@@ -64,6 +64,7 @@ import com.streamflixreborn.streamflix.ui.PlayerMobileView
 import com.streamflixreborn.streamflix.utils.MediaServer
 import com.streamflixreborn.streamflix.utils.SubtitleOffsetRenderersFactory
 import com.streamflixreborn.streamflix.utils.RememberedSubtitle
+import com.streamflixreborn.streamflix.utils.TrackLanguage
 import com.streamflixreborn.streamflix.utils.UserPreferences
 import com.streamflixreborn.streamflix.utils.UserDataCache
 import com.streamflixreborn.streamflix.utils.dp
@@ -134,6 +135,7 @@ class PlayerMobileFragment : Fragment() {
     private var zoomToast: Toast? = null
 
     private var currentVideo: Video? = null
+    private var subtitleAutoSelector: SubtitleAutoSelector? = null
     private var currentServer: Video.Server? = null
     private var isIgnoringPip = false
     private var waitingForBypass = false
@@ -206,6 +208,7 @@ class PlayerMobileFragment : Fragment() {
                     .setSelectionFlags(0)
                     .build()
             } ?: listOf()
+        SubtitleAutoSelector.showAddedSubtitle(player)
         player.setMediaItem(
             MediaItem.Builder()
                 .setUri(player.currentMediaItem?.localConfiguration?.uri)
@@ -450,6 +453,10 @@ class PlayerMobileFragment : Fragment() {
                                 .setSelectionFlags(0)
                                 .build()
                         } ?: listOf()
+                        SubtitleAutoSelector.onUserAddedSubtitle(
+                            player,
+                            TrackLanguage.codeOf(state.subtitle.languageName),
+                        )
                         player.setMediaItem(
                             MediaItem.Builder()
                                 .setUri(player.currentMediaItem?.localConfiguration?.uri)
@@ -490,6 +497,10 @@ class PlayerMobileFragment : Fragment() {
                                 .setSelectionFlags(0)
                                 .build()
                         } ?: listOf()
+                        SubtitleAutoSelector.onUserAddedSubtitle(
+                            player,
+                            TrackLanguage.codeOf(state.subtitle.lang ?: state.subtitle.language),
+                        )
                         player.setMediaItem(
                             MediaItem.Builder()
                                 .setUri(player.currentMediaItem?.localConfiguration?.uri)
@@ -505,7 +516,10 @@ class PlayerMobileFragment : Fragment() {
                                 .setMediaMetadata(player.mediaMetadata)
                                 .build()
                         )
-                        UserPreferences.subtitleName = (state.subtitle.releaseName ?: state.subtitle.name ?: fileName).substringBefore(" ")
+                        UserPreferences.subtitleName = (
+                            state.subtitle.lang ?: state.subtitle.language
+                                ?: state.subtitle.releaseName ?: state.subtitle.name ?: fileName
+                        ).substringBefore(" ")
                         player.seekTo(currentPosition)
                         player.play()
                     }
@@ -930,9 +944,25 @@ class PlayerMobileFragment : Fragment() {
     }
 
 
+    // Same conditions as the server subtitle auto-select in PlayerViewModel.
+    private fun isSubtitleAutoSelectAllowed(): Boolean {
+        if (UserPreferences.currentProvider?.language == "es") return false
+        val video = currentVideo ?: return true
+        return !(video.useServerSubtitleSetting && UserPreferences.serverAutoSubtitlesDisabled)
+    }
+
+    private fun isForcedSubtitleAllowed(): Boolean {
+        val tvShowId = (args.videoType as? Video.Type.Episode)?.tvShow?.id
+        val isForcedDisabledForThisShow = UserPreferences.rememberForcedOffTvShow &&
+            tvShowId != null &&
+            UserPreferences.forcedDisabledTvShowId == tvShowId
+        return UserPreferences.forcedSubtitlesEnabled && !isForcedDisabledForThisShow
+    }
+
     private fun displayVideo(video: Video, server: Video.Server) {
         currentVideo = video
         currentServer = server
+        subtitleAutoSelector?.reset()
         updatePlayerHeader()
 
         val extraBuffering = PlayerSettingsView.Settings.ExtraBuffering.isEnabled
@@ -1625,11 +1655,23 @@ class PlayerMobileFragment : Fragment() {
                     true,
                 )
 
-                val lang = UserPreferences.currentProvider?.language?.substringBefore("-")
-                if (lang == "es") {
+                val preferredAudioLanguages = TrackLanguage.preferredAudioLanguages(
+                    UserPreferences.audioLanguage,
+                    UserPreferences.currentProvider?.language,
+                )
+                if (preferredAudioLanguages.isNotEmpty()) {
                     player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                        .setPreferredAudioLanguage("spa")
+                        .setPreferredAudioLanguages(*preferredAudioLanguages)
                         .build()
+                }
+
+                subtitleAutoSelector = SubtitleAutoSelector(
+                    player,
+                    isAllowed = ::isSubtitleAutoSelectAllowed,
+                    isForcedAllowed = ::isForcedSubtitleAllowed,
+                ).also {
+                    player.addListener(it)
+                    player.addAnalyticsListener(it)
                 }
 
                 mediaSession = MediaSession.Builder(requireContext(), player)
