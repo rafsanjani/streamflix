@@ -1,10 +1,13 @@
 package com.streamflixreborn.streamflix.extractors
 
+import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
 import android.util.Log
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -22,6 +25,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.net.URLEncoder
 import javax.crypto.Cipher
@@ -35,7 +39,7 @@ import javax.crypto.spec.SecretKeySpec
  * Server list is fixed (Chimera, Velvet Shell).
  *
  * Protocol:
- *  1. GET /_m  → AES-256-GCM decrypt state (key hard-coded, AAD = "lumen-state-v1")
+ *  1. GET /_m  → AES-256-GCM decrypt state (cached key/AAD, auto-refreshed via WebView SubtleCrypto hook on rotation)
  *  2. Download WASM from state.w at runtime (cached in app cacheDir by path)
  *  3. Run seal_request() via Android WebView (Chromium WASM) → {responseKey, keyId, ephPub, body}
  *  4. POST /gtag.event with the sealed body
@@ -53,12 +57,32 @@ class EmbedbanditExtractor : Extractor() {
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
 
-        // AES-256-GCM key for the /_m state endpoint (base64url, no padding)
-        private const val STATE_KEY_B64 = "BnVIXCcM5AIOQmrOy_FaI_2zruJRIQ1Lxd4sv4Jfwlc"
+        private const val PREFS_NAME = "embedbandit_prefs"
+        private const val KEY_STATE_KEY_B64 = "state_key_b64"
+        private const val KEY_STATE_AAD_B64 = "state_aad_b64"
 
-        // AAD strings
-        private val STATE_AAD = "lumen-state-v1".toByteArray(Charsets.UTF_8)
         private val RESP_AAD_PREFIX = "lumen-gate-v2".toByteArray(Charsets.UTF_8)
+
+        private fun prefs() = StreamFlixApp.instance.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+        private fun getCachedStateKey(): ByteArray? {
+            val saved = prefs().getString(KEY_STATE_KEY_B64, null)?.takeIf { it.isNotBlank() } ?: return null
+            return decodeB64Url(saved)
+        }
+
+        private fun getCachedStateAad(): ByteArray? {
+            val saved = prefs().getString(KEY_STATE_AAD_B64, null)?.takeIf { it.isNotBlank() } ?: return null
+            return decodeB64Url(saved)
+        }
+
+        private fun saveStateCredentials(keyBytes: ByteArray, aadBytes: ByteArray) {
+            val keyB64Url = Base64.encodeToString(keyBytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            val aadB64Url = Base64.encodeToString(aadBytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            prefs().edit()
+                .putString(KEY_STATE_KEY_B64, keyB64Url)
+                .putString(KEY_STATE_AAD_B64, aadB64Url)
+                .apply()
+        }
 
         private val SERVER_NAMES = listOf("Chimera", "Velvet Shell")
 
@@ -146,8 +170,8 @@ class EmbedbanditExtractor : Extractor() {
 
         Log.d(TAG, "extract: server=$serverName type=$mediaType id=$tmdbId s=$season e=$episode")
 
-        // 1. Fetch and decrypt /_m state
-        val stateJson = fetchState()
+        // 1. Fetch and decrypt /_m state (auto-refreshing the key if rotated)
+        val stateJson = fetchState(mediaType, tmdbId)
         Log.d(TAG, "state: $stateJson")
 
         // 2. Get gateway path (state.s for TV, state.m for movie) and WASM URL
@@ -203,8 +227,8 @@ class EmbedbanditExtractor : Extractor() {
 
     // ─────────────────────────── helpers ─────────────────────────────────────
 
-    /** GET /_m → AES-GCM decrypt → JSONObject */
-    private fun fetchState(): JSONObject {
+    /** GET /_m → AES-GCM decrypt → JSONObject (extracts & caches new key via WebView if rotated) */
+    private suspend fun fetchState(mediaType: String, tmdbId: String): JSONObject {
         val request = Request.Builder()
             .url("$mainUrl/_m")
             .header("User-Agent", USER_AGENT)
@@ -218,9 +242,21 @@ class EmbedbanditExtractor : Extractor() {
             JSONObject(body).getString("v")
         }
 
-        val keyBytes = decodeB64Url(STATE_KEY_B64)
         val dataBytes = decodeB64Url(encryptedToken)
-        val plaintext = aesGcmDecrypt(keyBytes, dataBytes, STATE_AAD)
+        val cachedKey = getCachedStateKey()
+        val cachedAad = getCachedStateAad()
+        if (cachedKey != null && cachedAad != null) {
+            try {
+                val plaintext = aesGcmDecrypt(cachedKey, dataBytes, cachedAad)
+                return JSONObject(plaintext.toString(Charsets.UTF_8))
+            } catch (e: Exception) {
+                Log.w(TAG, "Cached /_m key failed (${e.javaClass.simpleName}), refreshing key from embed page...")
+            }
+        }
+        val embedUrl = "$mainUrl/embed/$mediaType/$tmdbId"
+        val (newKey, newAad) = EmbedbanditWasmBridge.extractStateKey(embedUrl)
+        saveStateCredentials(newKey, newAad)
+        val plaintext = aesGcmDecrypt(newKey, dataBytes, newAad)
         return JSONObject(plaintext.toString(Charsets.UTF_8))
     }
 
@@ -311,6 +347,125 @@ class EmbedbanditExtractor : Extractor() {
      */
     private object EmbedbanditWasmBridge {
         private val mutex = Mutex()
+
+        /**
+         * Loads the embed page in a temporary WebView with a SubtleCrypto hook injected
+         * before any module script runs, capturing the current /_m AES-GCM key and AAD.
+         */
+        suspend fun extractStateKey(embedUrl: String): Pair<ByteArray, ByteArray> {
+            val deferred = CompletableDeferred<Pair<ByteArray, ByteArray>>()
+            val hookScript = """
+                <script>
+                (function() {
+                    var origImport = SubtleCrypto.prototype.importKey;
+                    var origDecrypt = SubtleCrypto.prototype.decrypt;
+                    var keyMap = new WeakMap();
+                    function u8ToB64(buf) {
+                        var u8 = buf instanceof ArrayBuffer ? new Uint8Array(buf) : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+                        var bin = '';
+                        for (var i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+                        return btoa(bin);
+                    }
+                    SubtleCrypto.prototype.importKey = function(fmt, keyData) {
+                        var p = origImport.apply(this, arguments);
+                        if (fmt === 'raw' && keyData) {
+                            var b64 = u8ToB64(keyData);
+                            p.then(function(k) { keyMap.set(k, b64); }).catch(function(){});
+                        }
+                        return p;
+                    };
+                    SubtleCrypto.prototype.decrypt = function(algo, key) {
+                        var keyB64 = keyMap.get(key);
+                        if (keyB64 && algo && algo.name === 'AES-GCM' && algo.additionalData) {
+                            var aadB64 = u8ToB64(algo.additionalData);
+                            try {
+                                var aadStr = new TextDecoder().decode(algo.additionalData);
+                                if (aadStr.indexOf('lumen-gate') !== 0) {
+                                    Android.onKeyFound(keyB64, aadB64);
+                                }
+                            } catch (e) {
+                                Android.onKeyFound(keyB64, aadB64);
+                            }
+                        }
+                        return origDecrypt.apply(this, arguments);
+                    };
+                })();
+                </script>
+            """.trimIndent()
+
+            return mutex.withLock {
+                withContext(Dispatchers.Main) {
+                    val ctx = StreamFlixApp.instance
+                    val wv = WebView(ctx)
+                    wv.settings.javaScriptEnabled = true
+                    wv.settings.domStorageEnabled = true
+                    wv.settings.userAgentString = USER_AGENT
+
+                    val bridge = object {
+                        @JavascriptInterface
+                        fun onKeyFound(keyB64: String, aadB64: String) {
+                            if (deferred.isActive) {
+                                val keyBytes = Base64.decode(keyB64, Base64.DEFAULT)
+                                val aadBytes = Base64.decode(aadB64, Base64.DEFAULT)
+                                Log.d(TAG, "Extracted new /_m key (${keyBytes.size}B) via WebView")
+                                deferred.complete(keyBytes to aadBytes)
+                            }
+                        }
+                    }
+                    wv.addJavascriptInterface(bridge, "Android")
+
+                    wv.webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): WebResourceResponse? {
+                            val reqUrl = request?.url?.toString().orEmpty()
+                            if (reqUrl.startsWith("https://embedbandit.com/embed/")) {
+                                return runCatching {
+                                    val req = Request.Builder()
+                                        .url(reqUrl)
+                                        .header("User-Agent", USER_AGENT)
+                                        .header("Referer", "https://embedbandit.com/")
+                                        .build()
+                                    val html = client.newCall(req).execute().use { r ->
+                                        r.body?.string().orEmpty()
+                                    }
+                                    val injected = if (html.contains("<head>", ignoreCase = true)) {
+                                        html.replaceFirst(Regex("<head>", RegexOption.IGNORE_CASE), "<head>$hookScript")
+                                    } else {
+                                        hookScript + html
+                                    }
+                                    WebResourceResponse(
+                                        "text/html",
+                                        "UTF-8",
+                                        ByteArrayInputStream(injected.toByteArray(Charsets.UTF_8))
+                                    )
+                                }.getOrNull()
+                            }
+                            if (reqUrl.startsWith("https://embedbandit.com/_nuxt/") && reqUrl.endsWith(".js") ||
+                                reqUrl == "https://embedbandit.com/_m"
+                            ) {
+                                return null
+                            }
+                            // Block ads, stylesheets, images, fonts, wasm, etc.
+                            return WebResourceResponse(
+                                "text/plain",
+                                "UTF-8",
+                                ByteArrayInputStream(ByteArray(0))
+                            )
+                        }
+                    }
+
+                    wv.loadUrl(embedUrl)
+
+                    try {
+                        withTimeout(20_000L) { deferred.await() }
+                    } finally {
+                        wv.destroy()
+                    }
+                }
+            }
+        }
 
         /** Run seal_request inside WebView; returns the result JSON object. */
         suspend fun seal(inputJson: String, wasmBytes: ByteArray): JSONObject {

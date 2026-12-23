@@ -119,8 +119,12 @@ internal object AniWorldParser {
                 ?: return@mapNotNull null
             Season(id = seasonId, number = number, title = if (number == 0) "Filme / Specials" else "Staffel $number")
         }.distinctBy { it.id },
-        genres = document.select(".series-hero__meta-genres a[href^=/genre/], .series-group a[href^=/genre/]")
-            .map { Genre(id = it.attr("href").substringAfterLast('/'), name = it.text()) }.distinctBy { it.id },
+        genres = (document.select(".series-hero__meta-genres a[href^=/genre/], .series-group a[href^=/genre/]")
+            .map { Genre(id = it.attr("href").substringAfterLast('/'), name = it.text()) }
+            + document.select(".series-hero__langs a[href^=/genre/]")
+              .map { val id = it.attr("href").substringAfterLast('/')
+              Genre(id = id, name = id.replaceFirstChar { c -> c.uppercase() }.replace("sub", "Sub"))}
+              ) .distinctBy { it.id },
         directors = document.select(".series-group:contains(Regisseur) a").map(::people),
         cast = document.select(".series-group:contains(Besetzung) a").map(::people),
     )

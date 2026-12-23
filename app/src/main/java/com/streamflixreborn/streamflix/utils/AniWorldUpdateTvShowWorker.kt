@@ -24,7 +24,7 @@ class AniWorldUpdateTvShowWorker(
 ) : CoroutineWorker(context, workerParams) {
     companion object {
         private const val PREFS_NAME = "AniWorldUpdateTvShowsPrefs"
-        private const val KEY_PROCESSED_FILE = "processed_aniworld_tvshows_json_v2"
+        private const val KEY_PROCESSED_FILE = "processed_aniworld_tvshows_json_v2_1"
         private const val AFTER_BOOTUP_ANIWORLD ="after_bootup_aniworld"
     }
 

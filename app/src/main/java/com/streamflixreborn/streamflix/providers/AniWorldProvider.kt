@@ -6,6 +6,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import com.streamflixreborn.streamflix.StreamFlixApp
 import com.streamflixreborn.streamflix.adapters.AppAdapter
 import com.streamflixreborn.streamflix.database.AniWorldDatabase
 import com.streamflixreborn.streamflix.database.dao.TvShowDao
@@ -89,12 +90,19 @@ object AniWorldProvider : Provider {
     @Volatile private var isSeriesCacheLoaded = false
     @Volatile private var webViewResolver: WebViewResolver? = null
 
+    @Synchronized
     fun initialize(context: Context) {
         appContext = context.applicationContext
-        if (tvShowDao == null) tvShowDao = AniWorldDatabase.getInstance(context).tvShowDao()
+        if (tvShowDao == null) tvShowDao = AniWorldDatabase.getInstance(appContext).tvShowDao()
         if (!isWorkerScheduled) {
-            scheduleUpdateWorker(context)
+            scheduleUpdateWorker(appContext)
             isWorkerScheduled = true
+        }
+    }
+
+    private fun ensureInitialized() {
+        if (tvShowDao == null || !::appContext.isInitialized) {
+            initialize(StreamFlixApp.instance.applicationContext)
         }
     }
 
@@ -107,8 +115,10 @@ object AniWorldProvider : Provider {
         )
     }
 
-    private fun getDao(): TvShowDao = tvShowDao
-        ?: throw IllegalStateException("AniWorldProvider not initialized")
+    private fun getDao(): TvShowDao {
+        ensureInitialized()
+        return tvShowDao ?: throw IllegalStateException("AniWorldProvider not initialized")
+    }
 
     private fun siteUrl(path: String): String = AniWorldParser.absoluteUrl(baseUrl, path)
         ?: throw IllegalArgumentException("Ungültige AniWorld-Adresse")
@@ -147,8 +157,22 @@ object AniWorldProvider : Provider {
         return getSeriesChunk(page - 1)
     }
 
+    private suspend fun fetchAnimeDocument(id: String): Pair<String, Document> {
+        val normalized = AniWorldParser.contentId(id)
+        return try {
+            normalized to service.document(animePath(normalized))
+        } catch (e: retrofit2.HttpException) {
+            if (e.code() != 404) throw e
+            val slug = normalized.substringBefore('/')
+            if (slug.isBlank() || slug.endsWith("-anime")) throw e
+            val suffix = normalized.substringAfter('/', "")
+            val fallbackId = if (suffix.isEmpty()) "$slug-anime" else "$slug-anime/$suffix"
+            fallbackId to service.document(animePath(fallbackId))
+        }
+    }
+
     override suspend fun getTvShow(id: String): TvShow {
-        val document = service.document(animePath(id))
+        val (_, document) = fetchAnimeDocument(id)
         val local = AniWorldParser.details(document, id, baseUrl)
         val tmdb = TmdbUtils.getTvShow(local.title, language = language)
         val result = if (tmdb == null) local else local.copy(
@@ -197,7 +221,7 @@ object AniWorldProvider : Provider {
         val id = AniWorldParser.contentId(seasonId)
         val season = Regex("staffel-(\\d+)").find(id)?.groupValues?.get(1)?.toIntOrNull()
             ?: throw IllegalArgumentException("Ungültige AniWorld-Staffel")
-        val document = service.document(animePath(id))
+        val (resolvedId, document) = fetchAnimeDocument(id)
         val episodes = AniWorldParser.episodes(document)
         val title = document.selectFirst("h1")?.text()?.trim().orEmpty()
         val tmdb = TmdbUtils.getTvShow(title, language = language)
@@ -222,8 +246,8 @@ object AniWorldProvider : Provider {
     }
 
     override suspend fun getServers(id: String, videoType: Video.Type): List<Video.Server> {
-        val episode = AniWorldParser.contentId(id)
-        return AniWorldParser.servers(service.document(animePath(episode)), episode, baseUrl)
+        val (episode, document) = fetchAnimeDocument(id)
+        return AniWorldParser.servers(document, episode, baseUrl)
     }
 
     private fun isExternalPlayer(url: String): Boolean {
@@ -247,6 +271,7 @@ object AniWorldProvider : Provider {
         if (direct != null && isExternalPlayer(direct)) return Extractor.extract(direct, server)
 
         val link = redirectMutex.withLock {
+            ensureInitialized()
             val resolver = webViewResolver ?: WebViewResolver(appContext, requireTvConfirmation = true)
                 .also { webViewResolver = it }
             val selectedId = JSONObject.quote(server.id.substringAfter('#'))

@@ -9,6 +9,7 @@ import android.util.Base64
 import android.util.Log
 import com.tanasi.retrofit_jsoup.converter.JsoupConverterFactory
 import com.streamflixreborn.streamflix.BuildConfig
+import com.streamflixreborn.streamflix.StreamFlixApp
 import com.streamflixreborn.streamflix.adapters.AppAdapter
 import com.streamflixreborn.streamflix.database.SerienStreamDatabase
 import com.streamflixreborn.streamflix.database.dao.TvShowDao
@@ -88,20 +89,29 @@ object SerienStreamProvider : Provider {
     private var tvShowDao: TvShowDao? = null
     private lateinit var appContext: Context
 
+    @Synchronized
     fun initialize(context: Context) {
         appContext = context.applicationContext
         if (tvShowDao == null) {
-            tvShowDao = SerienStreamDatabase.getInstance(context).tvShowDao()
+            tvShowDao = SerienStreamDatabase.getInstance(appContext).tvShowDao()
+        }
+    }
+
+    private fun ensureInitialized() {
+        if (tvShowDao == null || !::appContext.isInitialized) {
+            initialize(StreamFlixApp.instance.applicationContext)
         }
     }
 
     private fun getWebViewResolver(): WebViewResolver {
+        ensureInitialized()
         return webViewResolver ?: WebViewResolver(appContext, requireTvConfirmation = true)
             .also { webViewResolver = it }
     }
 
 
     private fun getDao(): TvShowDao {
+        ensureInitialized()
         return tvShowDao ?: throw IllegalStateException("SerienStreamProvider not initialized")
     }
 

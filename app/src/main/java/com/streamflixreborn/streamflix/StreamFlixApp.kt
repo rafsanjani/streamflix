@@ -87,10 +87,10 @@ class StreamFlixApp : Application() {
 
         applicationScope.launch(Dispatchers.IO) {
             AppDatabase.setup(appContext)
-            SupabaseProvider.initialize(appContext)
-            runCatching { CloudSyncManager.initialize(appContext) }
             SerienStreamProvider.initialize(appContext)
             AniWorldProvider.initialize(appContext)
+            SupabaseProvider.initialize(appContext)
+            runCatching { CloudSyncManager.initialize(appContext) }
             ArtworkRepairScheduler.schedule(appContext, UserPreferences.currentProvider)
             CacheUtils.autoClearIfNeeded(appContext, thresholdMb = threshold)
         }
